@@ -1,0 +1,3 @@
+cryptography==51.0.1
+IMAPClient==4.3.0
+google-cloud-storage==3.18.1

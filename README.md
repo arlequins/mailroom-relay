@@ -1,0 +1,66 @@
+# Mailroom Relay
+
+[![Verify](https://github.com/arlequins/mailroom-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/arlequins/mailroom-relay/actions/workflows/ci.yml)
+
+Collect mail from multiple IMAP accounts, preserve each message with attachments, and send one daily digest of important activity. The collector can encrypt new snapshots without holding a decryption key.
+
+**여러 메일 계정에서 원문을 백업하고 중요한 변화만 한 곳에서 확인하는 배치입니다.** 수집 작업은 메일함을 읽기 전용으로 열고, 알림에는 계정 별칭과 분류별 건수만 담습니다. 샘플 실행에는 실제 계정이나 클라우드가 필요 없습니다.
+
+## Run the recovery demo
+
+Use Python 3.12 in a fresh virtual environment.
+
+```sh
+python -m pip install -r requirements.txt
+python demo.py
+python -m unittest discover -v
+```
+
+```text
+2 messages | 1 alert | 2 restored | 119 bytes verified
+```
+
+A reminder and a newsletter arrive from the same sender. Only the reminder qualifies for the digest. The demo restores both messages and compares every byte. It discards the temporary key and files on exit.
+
+## The write path
+
+```mermaid
+flowchart LR
+    A[Scheduler] --> B[Cloud Run Job]
+    I[IMAP folders] -->|read only| B
+    P[Public key] --> B
+    B -->|encrypted chunks| C[(Private bucket)]
+    B -->|generation check| D[(UID cursors)]
+    B -->|category counts| E[One inbox]
+    C --> R[Offline restore]
+    K[Private key] --> R
+```
+
+| Failure or constraint | Design decision |
+| --- | --- |
+| Years of old mail | Record the initial UID boundary and run the live lane before bounded historical batches. Backfill never produces alerts. |
+| Source mailbox must remain intact | Select folders read-only and fetch with `BODY.PEEK[]`. Test doubles reject writes and non-peek fetches. |
+| Crash during upload | Write encrypted chunks and index before advancing the folder cursor. A stale generation fails rather than overwriting progress. |
+| Mailbox rebuild | Start a new namespace when UIDVALIDITY changes. |
+| Sensitive content in logs or notifications | Match decoded headers locally. Send counts by source alias and category. Logs contain counts, error classes and source positions. |
+| Lost or altered archive chunk | Verify object hashes, authenticated encryption, chunk order, path safety and per-file checksums before returning restored bytes. |
+
+## Operations
+
+1. Generate a key pair on an offline machine with `vault.make_pair()`. Store the returned private PEM securely with an independent recovery copy. The collector only needs the public PEM.
+2. Copy [example.json](example.json) outside the checkout. Use provider-specific app passwords. Replace the examples and put the JSON in a private secret mount. Set `MAIL_CONFIG` to its path and `MAIL_BUCKET` to a dedicated bucket. Keep source identifiers stable and opaque. Use unique aliases per mailbox.
+3. Run `python relay.py` with the runtime identity scoped to its own bucket and configuration secret. It uses IMAP over TLS on 993 and SMTP over TLS on 465 or STARTTLS on 587. Only enable notifications for sources that need them.
+4. Schedule a single-task job once a day. On the first run verify successful collection before relying on the schedule. For recovery, download `objects/` and `snapshots/` and call `vault.restore(folder, private_pem_bytes, new_output_folder)` with pathlib paths. Omit the destination to verify in memory. Test recovery on an isolated copy.
+
+## Delivery
+
+Pull requests and main run lint, unit tests, the offline recovery demo and a container import check. A published, stable `v*` release reruns CI and requires the commit to be reachable from main. A reviewer must approve the protected `production` environment. Deployment uses short-lived GitHub OIDC credentials, pushes the image to Artifact Registry and updates the pre-provisioned job by digest.
+
+The environment requires the `REGION` variable and `WIF_PROVIDER`, `DEPLOY_IDENTITY` and `CLOUD_PROJECT` secrets. Restrict federation to the repository ID, owner ID, release workflow, production environment and release tags. The runner needs permission to update only the intended job, write the image repository and act as the dedicated runtime identity. Workload identities that can deploy code must be treated as trusted operators.
+
+## Boundaries
+
+- Only folders exposed by IMAP are visible. Gmail labels can repeat a message. Folder snapshots preserve those copies. A message larger than 64 MiB stops its cursor for operator intervention.
+- Notifications use inbox headers. Rules are heuristics, not sender authentication. The digest contains no links, attachments, one-time codes or message text.
+- A crash between SMTP acceptance and checkpointing may repeat a digest. A failed upload can leave unreferenced encrypted data. Storage keys, sizes, timing, account aliases and cursor counts are visible to the storage administrator.
+- The encryption protects stored data. It cannot protect a mailbox from a compromised runtime or detect removal of an entire snapshot without an independent inventory. Check recovery keys, IAM and retention regularly.

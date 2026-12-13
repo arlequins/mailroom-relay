@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!requirements.txt
+!relay.py
+!vault.py
+!rules.py
+!storage.py

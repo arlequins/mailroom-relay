@@ -1,0 +1,55 @@
+{
+  "accounts": [
+    {
+      "id": "inbox-a",
+      "host": "imap.example.org",
+      "email": "reader@example.org",
+      "username": "reader",
+      "password": "EXAMPLE_ONLY",
+      "notify": true,
+      "batches": 8
+    }
+  ],
+  "rules": {
+    "matches": [
+      {
+        "category": "billing",
+        "senders": [
+          "billing@example.org"
+        ],
+        "subjects": [
+          "payment due",
+          "청구서",
+          "ご請求額"
+        ]
+      },
+      {
+        "category": "career",
+        "domains": [
+          "company.example.org"
+        ],
+        "subjects": [
+          "interview",
+          "면접",
+          "面接"
+        ]
+      }
+    ],
+    "excluded": [
+      "newsletter@example.org"
+    ],
+    "contacts": [
+      "friend@example.org"
+    ],
+    "include_replies": false
+  },
+  "recipient": "alerts@example.org",
+  "smtp": {
+    "host": "smtp.example.org",
+    "email": "reader@example.org",
+    "username": "reader",
+    "password": "EXAMPLE_ONLY",
+    "port": 465
+  },
+  "public_key": "REPLACE_WITH_PUBLIC_PEM"
+}
