@@ -195,3 +195,30 @@ class TestRelay(unittest.TestCase):
         self.collect()
         self.box.mail[5] = RAW
         self.assertEqual(self.collect(notify=False), [])
+
+    def test_opt_in_preview_is_header_only_and_masks_long_numbers(self):
+        self.collect()
+        self.box.mail[5] = RAW
+        pending = self.collect()
+        data = {
+            5: {
+                b"BODY[HEADER.FIELDS (FROM SUBJECT)]": b"From: robot@example.org\r\nSubject: Payment due 987654 at https://example.org\r\n\r\n"
+            }
+        }
+        with patch.object(self.box, "fetch", return_value=data) as fetch:
+            self.assertEqual(relay.previews(self.box, pending, []), [])
+            lines = relay.previews(self.box, pending, ["billing"])
+            fetch.assert_called_once_with(
+                [5], ["BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]"]
+            )
+        self.assertIn("Payment due", lines[0])
+        self.assertNotIn("987654", lines[0])
+        self.assertNotIn("https:", lines[0])
+
+    def test_large_message_is_not_silently_skipped(self):
+        with patch.object(
+            self.box, "fetch", return_value={1: {b"RFC822.SIZE": 70 * 1024**2}}
+        ):
+            with self.assertRaises(ValueError):
+                self.collect()
+        self.assertEqual(next(iter(self.store.state.values()))[0]["history"], 0)

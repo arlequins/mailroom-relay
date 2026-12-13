@@ -8,8 +8,10 @@ import smtplib
 import ssl
 import sys
 from collections import Counter
+from email import policy
 from email.message import EmailMessage
-from email.utils import formatdate
+from email.parser import BytesHeaderParser
+from email.utils import formatdate, parseaddr
 from pathlib import Path
 
 from imapclient import IMAPClient
@@ -28,6 +30,7 @@ def archive_batch(
     """Durability order: chunks -> encrypted index -> marker -> compare-and-swap cursor."""
     items = []
     hits = Counter()
+    matches = list(status.get("matches", []))
     cursor = status[lane]
     for uid, raw in rows:
         if uid <= cursor or not raw:
@@ -37,6 +40,8 @@ def archive_batch(
             category = classify(raw, rules)
             if category:
                 hits[category] += 1
+                if len(matches) < 50:
+                    matches.append([uid, category])
         cursor = uid
     if not items:
         return status, version
@@ -47,7 +52,7 @@ def archive_batch(
     )
     store.create("snapshots/" + root + ".ref", (root + "\n").encode())
     pending = Counter(status.get("pending", {})) + hits
-    updated = {**status, lane: cursor, "pending": dict(pending)}
+    updated = {**status, lane: cursor, "pending": dict(pending), "matches": matches}
     return updated, store.cas("state/" + stream, updated, version)
 
 
@@ -160,6 +165,36 @@ def collect(client, account, store, pub, rules):
     return pending
 
 
+def previews(client, pending, allowed):
+    # UID references survive delivery failures. Read headers again while connected.
+    notices = []
+    for key, status, _ in pending:
+        desired = {uid: cat for uid, cat in status.get("matches", []) if cat in allowed}
+        if not desired:
+            continue
+        if (
+            int(client.select_folder("INBOX", readonly=True)[b"UIDVALIDITY"])
+            != status["validity"]
+        ):
+            continue
+        headers = client.fetch(
+            sorted(desired), ["BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]"]
+        )
+        for uid, fields in headers.items():
+            if uid not in desired:
+                continue
+            raw = next((v for k, v in fields.items() if k.startswith(b"BODY[")), b"")
+            head = BytesHeaderParser(policy=policy.default).parsebytes(raw)
+            addr = parseaddr(str(head.get("From", "")))[1]
+            title = " ".join(str(head.get("Subject", "")).split())
+            line = f"{key.split('/')[1].rsplit('-', 1)[0]} / {addr} / {title[:120]}"
+            line = re.sub(
+                r"(?i)\b(?:https?://|www\.)\S+|[a-z0-9_-]{24,}|\d{4,}", "[…]", line
+            )
+            notices.append("".join(c for c in line if c.isprintable()))
+    return notices
+
+
 def send_digest(config, rows):
     counts = Counter()
     for key, status, _ in rows:
@@ -180,12 +215,11 @@ def send_digest(config, rows):
     )
     msg["Message-ID"] = f"<{tag}@{smtp['email'].split('@')[1]}>"
     labels = config.get("labels", {})
-    msg.set_content(
-        "\n".join(
-            f"{src} | {labels.get(cat, cat)} | {n}"
-            for (src, cat), n in sorted(counts.items())
-        )
-    )
+    summary = [
+        f"{src} | {labels.get(cat, cat)} | {n}"
+        for (src, cat), n in sorted(counts.items())
+    ]
+    msg.set_content("\n".join(summary + [""] + config.get("_notices", [])))
     ctx = ssl.create_default_context()
     tls = smtp["port"] == 587
     if smtp["port"] not in {465, 587}:
@@ -207,6 +241,7 @@ def run(config, store, pub, connect=IMAPClient, send=send_digest):
     if not accounts or len({a["id"] for a in accounts}) != len(accounts):
         raise ValueError("missing or duplicate account")
     pending = []
+    notices = []
     failures = 0
     for i, account in enumerate(accounts):
         try:
@@ -218,14 +253,19 @@ def run(config, store, pub, connect=IMAPClient, send=send_digest):
                 timeout=60,
             ) as client:
                 client.login(account["username"], account["password"])
-                pending.extend(collect(client, account, store, pub, config["rules"]))
+                items = collect(client, account, store, pub, config["rules"])
+                pending.extend(items)
+                if config.get("preview_categories"):
+                    notices.extend(
+                        previews(client, items, config["preview_categories"])
+                    )
         except Exception as exc:
             print("source_failed", i, type(exc).__name__)
             failures += 1
     if pending:
-        send(config, pending)
+        send({**config, "_notices": notices}, pending)
         for k, s, v in pending:
-            store.cas(k, {**s, "pending": {}}, v)
+            store.cas(k, {**s, "pending": {}, "matches": []}, v)
     print("sources", len(accounts), "failed", failures, "digest_sources", len(pending))
     return 1 if failures else 0
 

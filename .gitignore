@@ -19,3 +19,6 @@
 *.key
 *.eml
 *.zip
+!infra/
+!infra/*.tf
+!infra/.terraform.lock.hcl

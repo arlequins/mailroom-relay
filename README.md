@@ -64,3 +64,14 @@ The environment requires the `REGION` variable and `WIF_PROVIDER`, `DEPLOY_IDENT
 - Notifications use inbox headers. Rules are heuristics, not sender authentication. The digest contains no links, attachments, one-time codes or message text.
 - A crash between SMTP acceptance and checkpointing may repeat a digest. A failed upload can leave unreferenced encrypted data. Storage keys, sizes, timing, account aliases and cursor counts are visible to the storage administrator.
 - The encryption protects stored data. It cannot protect a mailbox from a compromised runtime or detect removal of an entire snapshot without an independent inventory. Check recovery keys, IAM and retention regularly.
+
+## Provisioning and release order
+
+1. Keep Terraform state and variable files outside the public tree. Set `project`, `region`, a globally unique `bucket`, `owner_id`, `repository_id` and the full `repository` slug. Review the plan under [infra](infra/main.tf). A first apply creates a paused schedule, a bootstrap container without a credential mount, and distinct identities for collection, releases and scheduling.
+2. Configure the GitHub environment using Terraform's provider and deployer outputs. Require human approval and restrict deployments to version tags. Publish a stable release from main. Verify the deployed digest against Artifact Registry before adding any credentials.
+3. Add a Secret Manager version outside Terraform. Set `attach_config=true`, review the plan for an in-place update, and apply it. Run one supervised collection, validate the restored data and inspect the digest. Enable `activate=true` only after that check. Daily runs start at 07:00 Asia/Seoul.
+4. Rotate the secret independently. A new release updates only the image. Rolling back uses an approved release of a known good commit. To stop scheduled executions set `activate=false`. Existing executions and stored data are unaffected.
+
+### Optional header previews
+
+The default digest includes counts only. An explicit `preview_categories` array opts selected categories into up to 50 sender and subject previews per inbox. The worker refetches headers by UID at delivery time. Common URLs, long tokens and numeric sequences are masked. A subject can still contain private information, so only enable previews for a trusted destination. The batch never includes message bodies or attachments in notifications.
