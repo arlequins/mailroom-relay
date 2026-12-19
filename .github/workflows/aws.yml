@@ -1,0 +1,64 @@
+name: AWS mail collector
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v-aws-*']
+
+permissions:
+  contents: read
+concurrency:
+  group: aws-mail-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: startsWith(github.ref, 'refs/tags/v-aws-')
+    uses: ./.github/workflows/ci.yml
+  deploy:
+    needs: verify
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a commit from main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - name: Build the Lambda package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --no-compile --only-binary=:all: \
+            --platform manylinux_2_28_x86_64 --platform manylinux2014_x86_64 \
+            --implementation cp --python-version 3.12 --target "$RUNNER_TEMP/lambda" \
+            cryptography==51.0.1 IMAPClient==4.3.0 cffi==2.1.1 pycparser==3.12
+          cp aws_job.py relay.py rules.py vault.py "$RUNNER_TEMP/lambda/"
+          cd "$RUNNER_TEMP/lambda"
+          python -I -c 'import sys; sys.path.insert(0, "."); import aws_job, vault'
+          zip -qr "$RUNNER_TEMP/lambda.zip" . -x '*__pycache__*'
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739
+        with:
+          aws-region: ap-northeast-2
+          role-to-assume: ${{ secrets.AWS_MAIL_ROLE }}
+          mask-aws-account-id: true
+      - name: Update only the collector and check the deployed checksum
+        shell: bash
+        env:
+          FN: ${{ secrets.AWS_MAIL_FUNCTION }}
+        run: |
+          set -euo pipefail
+          expected=$(openssl dgst -sha256 -binary "$RUNNER_TEMP/lambda.zip" | openssl base64 -A)
+          actual=$(aws lambda update-function-code --function-name "$FN" \
+            --zip-file "fileb://$RUNNER_TEMP/lambda.zip" --query CodeSha256 --output text)
+          test "$actual" = "$expected"
+          aws lambda wait function-updated --function-name "$FN"
+          test "$(aws lambda get-function-configuration --function-name "$FN" \
+            --query CodeSha256 --output text)" = "$expected"

@@ -72,7 +72,7 @@ def folders(client):
         yield name
 
 
-def collect_folder(client, folder, account, store, pub, rules, budget):
+def collect_folder(client, folder, account, store, pub, rules, budget, *, proceed=None):
     ident = account["id"]
     if not re.fullmatch("[a-z0-9_-]{1,32}", ident):
         raise ValueError("invalid source ID")
@@ -118,6 +118,8 @@ def collect_folder(client, folder, account, store, pub, rules, budget):
         )
         start = 0
         while start < len(ids) and budget:
+            if proceed is not None and not proceed():
+                return key, {**state, "paused": True}, version
             wanted = ids[start : start + 40]
             sizes = client.fetch(wanted, ["RFC822.SIZE"])
             batch = []

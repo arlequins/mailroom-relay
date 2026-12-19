@@ -75,3 +75,15 @@ The environment requires the `REGION` variable and `WIF_PROVIDER`, `DEPLOY_IDENT
 ### Optional header previews
 
 The default digest includes counts only. An explicit `preview_categories` array opts selected categories into up to 50 sender and subject previews per inbox. The worker refetches headers by UID at delivery time. Common URLs, long tokens and numeric sequences are masked. A subject can still contain private information, so only enable previews for a trusted destination. The batch never includes message bodies or attachments in notifications.
+
+
+## AWS collection and recovery
+
+The [Lambda entry point](aws_job.py) runs a read-only archive without sending notifications. The digest and Terraform release steps above apply to Cloud Run. The AWS worker keeps encrypted copies in a versioned S3 bucket and holds only the public encryption key.
+
+1. Make and test an offline recovery key pair. Deploy [the base stack](infra/aws-base.json) and keep the initial secret empty. Register the GitHub OIDC provider for STS in the account if necessary.
+2. Build the Python 3.12 x86_64 zip as in [the workflow](.github/workflows/aws.yml), upload it under a unique build key, then provision [the worker](infra/aws-worker.json) with scheduling disabled. Pass the bucket name, artifact key, secret ARN, public PEM, JSON array of SHA-256 digests of trimmed lowercase addresses, and the exact production environment OIDC subject for your repository. Treat the digests as sensitive metadata.
+3. Invoke with {"mode":"probe"} and verify the returned snapshot with the offline private key and objects under the probe prefix. Store the address to app-password map directly in Secrets Manager. Never commit credentials, recovery keys or real examples. Enable the schedule with ScheduleState=ENABLED for 07:00 Asia/Seoul.
+4. Check daily reports under state/day-YYYY-MM-DD. The first nonempty job reserves that day even if interrupted. A missing result needs investigation. New mail takes priority over historical imports. Remaining batches resume on later runs. A restore reads snapshot references and encrypted objects without deleting them.
+
+For subsequent code updates, protect the production environment with reviewer approval and version tag rules. Set AWS_MAIL_ROLE and AWS_MAIL_FUNCTION as environment secrets. Push a v-aws-* tag from main or manually dispatch on that tag. The workflow runs CI and updates only the function code via OIDC after approval. Keep AWS tags separate from published Cloud Run releases.
