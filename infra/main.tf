@@ -70,13 +70,13 @@ resource "google_iam_workload_identity_pool_provider" "release" {
   workload_identity_pool_provider_id = "github"
   oidc { issuer_uri = "https://token.actions.githubusercontent.com" }
   attribute_mapping = {
-    "google.subject"          = "assertion.sub"
+    "google.subject"          = "assertion.repository_id"
     "attribute.repository_id" = "assertion.repository_id"
   }
   attribute_condition = join(" && ", [
     "assertion.repository_id=='${var.repository_id}'",
     "assertion.repository_owner_id=='${var.owner_id}'",
-    "assertion.sub=='repo:${var.repository}:environment:production'",
+    "assertion.environment=='production'",
     "assertion.event_name=='release'",
     "assertion.ref.startsWith('refs/tags/v')",
     "assertion.workflow_ref=='${var.repository}/.github/workflows/deploy.yml@'+assertion.ref"

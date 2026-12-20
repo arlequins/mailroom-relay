@@ -2,9 +2,13 @@
 
 [![Verify](https://github.com/arlequins/mailroom-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/arlequins/mailroom-relay/actions/workflows/ci.yml)
 
-Collect mail from multiple IMAP accounts, preserve each message with attachments, and send one daily digest of important activity. The collector can encrypt new snapshots without holding a decryption key.
+Archive IMAP messages and attachments in encrypted snapshots. The scheduled container is read-only and sends no notifications. The optional relay.py entry point supports a separate digest. The collector can encrypt new snapshots without holding a decryption key.
 
 **여러 메일 계정에서 원문을 백업하고 중요한 변화만 한 곳에서 확인하는 배치입니다.** 수집 작업은 메일함을 읽기 전용으로 열고, 알림에는 계정 별칭과 분류별 건수만 담습니다. 샘플 실행에는 실제 계정이나 클라우드가 필요 없습니다.
+
+## Cloud Run daily archive
+
+The container starts cloud_job.py. Mount a Secret Manager JSON version with public_key (public PEM), allowed (SHA-256 digests of normalized addresses) and accounts (address to provider-issued app password map). The default empty map writes an encrypted recovery probe and a readiness checkpoint without opening any mailbox. Verify the probe offline before enrolling accounts. A nonempty job takes a daily lock and records counts under state/day-YYYY-MM-DD. Original messages and folders are encrypted. Daily state and totals contain no raw mail. The digest settings below apply only to direct use of relay.py.
 
 ## Run the recovery demo
 
@@ -45,7 +49,7 @@ flowchart LR
 | Sensitive content in logs or notifications | Match decoded headers locally. Send counts by source alias and category. Logs contain counts, error classes and source positions. |
 | Lost or altered archive chunk | Verify object hashes, authenticated encryption, chunk order, path safety and per-file checksums before returning restored bytes. |
 
-## Operations
+## Optional digest operations
 
 1. Generate a key pair on an offline machine with `vault.make_pair()`. Store the returned private PEM securely with an independent recovery copy. The collector only needs the public PEM.
 2. Copy [example.json](example.json) outside the checkout. Use provider-specific app passwords. Replace the examples and put the JSON in a private secret mount. Set `MAIL_CONFIG` to its path and `MAIL_BUCKET` to a dedicated bucket. Keep source identifiers stable and opaque. Use unique aliases per mailbox.
@@ -69,7 +73,7 @@ The environment requires the `REGION` variable and `WIF_PROVIDER`, `DEPLOY_IDENT
 
 1. Keep Terraform state and variable files outside the public tree. Set `project`, `region`, a globally unique `bucket`, `owner_id`, `repository_id` and the full `repository` slug. Review the plan under [infra](infra/main.tf). A first apply creates a paused schedule, a bootstrap container without a credential mount, and distinct identities for collection, releases and scheduling.
 2. Configure the GitHub environment using Terraform's provider and deployer outputs. Require human approval and restrict deployments to version tags. Publish a stable release from main. Verify the deployed digest against Artifact Registry before adding any credentials.
-3. Add a Secret Manager version outside Terraform. Set `attach_config=true`, review the plan for an in-place update, and apply it. Run one supervised collection, validate the restored data and inspect the digest. Enable `activate=true` only after that check. Daily runs start at 07:00 Asia/Seoul.
+3. Add a Secret Manager version outside Terraform. Set `attach_config=true`, review the plan for an in-place update, and apply it. Run one supervised collection, validate the restored data and inspect the job report. Enable `activate=true` only after that check. Daily runs start at 07:00 Asia/Seoul.
 4. Rotate the secret independently. A new release updates only the image. Rolling back uses an approved release of a known good commit. To stop scheduled executions set `activate=false`. Existing executions and stored data are unaffected.
 
 ### Optional header previews
