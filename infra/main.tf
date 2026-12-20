@@ -170,7 +170,7 @@ resource "google_cloud_run_v2_job" "daily" {
       }
     }
   }
-  lifecycle { ignore_changes = [template[0].template[0].containers[0].image] }
+  lifecycle { ignore_changes = [client, client_version, template[0].template[0].containers[0].image] }
 }
 resource "google_cloud_run_v2_job_iam_member" "deploy" {
   name     = google_cloud_run_v2_job.daily.name
