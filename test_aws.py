@@ -38,6 +38,21 @@ class TestWorker(unittest.TestCase):
             )
         self.connect.assert_not_called()
 
+    def test_non_google_imap_logins_preserve_archive_address(self):
+        for domain, host in [
+            ("hanmail.net", "imap.daum.net"),
+            ("daum.net", "imap.daum.net"),
+            ("naver.com", "imap.naver.com"),
+            ("icloud.com", "imap.mail.me.com"),
+        ]:
+            email = "reader@" + domain
+            allowed = {hashlib.sha256(email.encode()).hexdigest()}
+            account = aws_job.account_for(email, "example", allowed)
+            self.assertEqual(
+                (account["host"], account["username"], account["email"]),
+                (host, "reader", email),
+            )
+
     def test_low_time_defers_before_login(self):
         result = self.run_once({self.address: "demo"}, lambda: 20000)
         self.assertEqual(result["deferred"], 1)

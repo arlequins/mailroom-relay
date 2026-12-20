@@ -40,7 +40,9 @@ def account_for(address, password, allowed, *, allow_oauth=False):
         id=ident[:24],
         email=address,
         host=ENDPOINTS[domain],
-        username=user if domain in ("icloud.com", "naver.com") else address,
+        username=user
+        if domain in ("icloud.com", "naver.com", "daum.net", "hanmail.net")
+        else address,
         password=password.strip().replace(" ", "")
         if domain == "gmail.com"
         else password.strip(),
