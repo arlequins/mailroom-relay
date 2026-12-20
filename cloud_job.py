@@ -6,6 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import gmail_api
 import vault
 from aws_job import execute
 
@@ -45,7 +46,12 @@ def collect(config, store, stamp, timer=time.monotonic):
     generation = store.cas(key, lock, generation)
     deadline = timer() + 1680
     result = execute(
-        accounts, allowed, public, store, lambda: int((deadline - timer()) * 1000)
+        accounts,
+        allowed,
+        public,
+        store,
+        lambda: int((deadline - timer()) * 1000),
+        gmail=gmail_api.collect,
     )
     store.cas(key, {**lock, "result": result}, generation)
     return {k: v for k, v in result.items() if k != "accounts"}

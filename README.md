@@ -2,13 +2,29 @@
 
 [![Verify](https://github.com/arlequins/mailroom-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/arlequins/mailroom-relay/actions/workflows/ci.yml)
 
-Archive IMAP messages and attachments in encrypted snapshots. The scheduled container is read-only and sends no notifications. The optional relay.py entry point supports a separate digest. The collector can encrypt new snapshots without holding a decryption key.
+Archive Gmail API and IMAP messages and attachments in encrypted snapshots. The scheduled container is read-only and sends no notifications. The optional relay.py entry point supports a separate digest. The collector can encrypt new snapshots without holding a decryption key.
 
 **여러 메일 계정에서 원문을 백업하고 중요한 변화만 한 곳에서 확인하는 배치입니다.** 수집 작업은 메일함을 읽기 전용으로 열고, 알림에는 계정 별칭과 분류별 건수만 담습니다. 샘플 실행에는 실제 계정이나 클라우드가 필요 없습니다.
 
 ## Cloud Run daily archive
 
-The container starts cloud_job.py. Mount a Secret Manager JSON version with public_key (public PEM), allowed (SHA-256 digests of normalized addresses) and accounts (address to provider-issued app password map). The default empty map writes an encrypted recovery probe and a readiness checkpoint without opening any mailbox. Verify the probe offline before enrolling accounts. A nonempty job takes a daily lock and records counts under state/day-YYYY-MM-DD. Original messages and folders are encrypted. Daily state and totals contain no raw mail. The digest settings below apply only to direct use of relay.py.
+The container starts cloud_job.py. Mount a Secret Manager JSON version with public_key (public PEM), allowed (SHA-256 digests of normalized addresses) and accounts (addresses mapped to Gmail OAuth grants or provider-issued IMAP app passwords). The default empty map writes an encrypted recovery probe and a readiness checkpoint without opening any mailbox. Verify the probe offline before enrolling accounts. A nonempty job takes a daily lock and records counts under state/day-YYYY-MM-DD. Original messages and folders are encrypted. Daily state and totals contain no raw mail. The digest settings below apply only to direct use of relay.py.
+
+## Connect Gmail on Cloud Run
+
+The desktop enrollment utility opens Google consent separately for each approved mailbox. The worker uses [Gmail read-only access](https://developers.google.com/workspace/gmail/api/auth/scopes) and never accepts an authorization URL from the mounted secret. Existing IMAP entries work alongside Gmail. AWS and the optional digest remain IMAP-only.
+
+1. Enable the Gmail API and create a dedicated Desktop OAuth client in the job project. Keep its JSON outside this checkout. For multiple personal accounts use an External app **In production** before enrolling. Google's [seven-day Testing limit](https://developers.google.com/identity/protocols/oauth2#expiration) cannot be fixed by refreshing more frequently. Reconnect accounts previously authorized in Testing. Publication affects every client in the project. Check verification requirements and restricted-scope policies before offering any access to others.
+2. Install the requirements on a trusted operator PC. Use an authenticated gcloud operator with permission to read and add versions of the existing `mailroom-accounts` secret. Run one enrollment process at a time. Confirm that the public recovery key and approved address digests are already provisioned.
+3. Run the command below with the intended Google accounts. The utility uses PKCE and a temporary loopback callback, checks the approved address and the mailbox returned after refreshing, then verifies each new secret version. No browser session or gcloud login is needed by the daily job.
+
+```sh
+python connect_gmail.py --project "$PROJECT" --operator "$OPERATOR" --client "$DESKTOP_JSON" first@gmail.com second@gmail.com
+```
+
+Rerun to skip previously enrolled accounts. Use `--replace` only for accounts that need new consent. Revocation, a Google password change or time-limited consent can still require reconnection. Check the private daily report for `Reauthorize`. Review old Secret Manager versions after rotation.
+
+The first pass reads raw RFC messages including attachments, spam and trash. Gmail labels are not restored as separate folders. Subsequent runs process new messages before resuming a partial scan. If history has expired, the worker lists messages again and skips previously archived IDs. It keeps opaque message fingerprints and a history cursor per account. A message removed before download is counted as `vanished`. Encrypted snapshots and receipts use the same offline restore format as IMAP.
 
 ## Run the recovery demo
 
@@ -31,6 +47,7 @@ A reminder and a newsletter arrive from the same sender. Only the reminder quali
 ```mermaid
 flowchart LR
     A[Scheduler] --> B[Cloud Run Job]
+    G[Gmail API] -->|gmail.readonly| B
     I[IMAP folders] -->|read only| B
     P[Public key] --> B
     B -->|encrypted chunks| C[(Private bucket)]
@@ -64,7 +81,7 @@ The environment requires the `REGION` variable and `WIF_PROVIDER`, `DEPLOY_IDENT
 
 ## Boundaries
 
-- Only folders exposed by IMAP are visible. Gmail labels can repeat a message. Folder snapshots preserve those copies. A message larger than 64 MiB stops its cursor for operator intervention.
+- For IMAP, only folders exposed by IMAP are visible. Gmail labels can repeat a message. Folder snapshots preserve those copies. A message larger than 64 MiB stops its cursor for operator intervention.
 - Notifications use inbox headers. Rules are heuristics, not sender authentication. The digest contains no links, attachments, one-time codes or message text.
 - A crash between SMTP acceptance and checkpointing may repeat a digest. A failed upload can leave unreferenced encrypted data. Storage keys, sizes, timing, account aliases and cursor counts are visible to the storage administrator.
 - The encryption protects stored data. It cannot protect a mailbox from a compromised runtime or detect removal of an entire snapshot without an independent inventory. Check recovery keys, IAM and retention regularly.

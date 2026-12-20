@@ -19,18 +19,23 @@ ENDPOINTS = {
 }
 
 
-def account_for(address, password, allowed):
-    if (
-        not isinstance(address, str)
-        or not isinstance(password, str)
-        or not password.strip()
-    ):
+def account_for(address, password, allowed, *, allow_oauth=False):
+    if not isinstance(address, str):
         raise ValueError("missing value")
     address = address.strip().lower()
     user, domain = address.split("@")
     ident = hashlib.sha256(address.encode()).hexdigest()
     if ident not in allowed or domain not in ENDPOINTS or not user:
         raise ValueError("unapproved account")
+    if allow_oauth and domain == "gmail.com" and isinstance(password, dict):
+        keys = {"client_id", "client_secret", "refresh_token"}
+        if set(password) != keys or not all(
+            isinstance(v, str) and v.strip() for v in password.values()
+        ):
+            raise ValueError("invalid Gmail grant")
+        return dict(id=ident[:24], email=address, oauth=password)
+    if not isinstance(password, str) or not password.strip():
+        raise ValueError("missing value")
     return dict(
         id=ident[:24],
         email=address,
@@ -96,14 +101,16 @@ def collect_one(client, account, store, public, remaining):
     return {"folders": len(folders), "failed": errors, "incomplete": incomplete}
 
 
-def execute(config, allowed, public, store, remaining, connect=IMAPClient):
+def execute(
+    config, allowed, public, store, remaining, connect=IMAPClient, *, gmail=None
+):
     if not isinstance(config, dict):
         raise ValueError("expected an address map")
     entries = {}
     invalid = 0
     for addr, pw in config.items():
         try:
-            acc = account_for(addr, pw, allowed)
+            acc = account_for(addr, pw, allowed, allow_oauth=gmail is not None)
             if acc["id"] in entries:
                 raise ValueError("duplicate")
             entries[acc["id"]] = acc
@@ -128,17 +135,20 @@ def execute(config, allowed, public, store, remaining, connect=IMAPClient):
             0, remaining() - max(70000, (remaining() - 10000) // (len(entries) - index))
         )
         try:
-            with connect(
-                acc["host"],
-                port=993,
-                ssl=True,
-                ssl_context=ssl.create_default_context(),
-                timeout=20,
-            ) as client:
-                client.login(acc["username"], acc["password"])
-                result = collect_one(
-                    client, acc, store, public, lambda: remaining() - stop
-                )
+            if "oauth" in acc:
+                result = gmail(acc, store, public, lambda: remaining() - stop)
+            else:
+                with connect(
+                    acc["host"],
+                    port=993,
+                    ssl=True,
+                    ssl_context=ssl.create_default_context(),
+                    timeout=20,
+                ) as client:
+                    client.login(acc["username"], acc["password"])
+                    result = collect_one(
+                        client, acc, store, public, lambda: remaining() - stop
+                    )
             label = (
                 "failed"
                 if result["failed"]
