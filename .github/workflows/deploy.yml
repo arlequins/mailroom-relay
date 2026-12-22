@@ -37,6 +37,7 @@ jobs:
         env:
           PROJECT: ${{ secrets.CLOUD_PROJECT }}
           REGION: ${{ vars.REGION }}
+          TARGET: ${{ secrets.RELAY_TARGET_SHA256 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -47,4 +48,8 @@ jobs:
           docker push "$image:$GITHUB_SHA"
           digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")"
           [[ "$digest" == "$image@sha256:"* ]]
-          gcloud run jobs update mailroom-daily --image="$digest" --region="$REGION" --project="$PROJECT" --quiet
+          [[ -z "$TARGET" || "$TARGET" =~ ^[a-f0-9]{64}$ ]]
+          gcloud run jobs update mailroom-daily --image="$digest" --update-env-vars="RELAY_TARGET_SHA256=$TARGET" --region="$REGION" --project="$PROJECT" --quiet
+          if [[ -n "$TARGET" ]]; then
+            gcloud run jobs execute mailroom-daily --region="$REGION" --project="$PROJECT" --wait --quiet
+          fi

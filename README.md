@@ -2,9 +2,17 @@
 
 [![Verify](https://github.com/arlequins/mailroom-relay/actions/workflows/ci.yml/badge.svg)](https://github.com/arlequins/mailroom-relay/actions/workflows/ci.yml)
 
-Archive Gmail API and IMAP messages and attachments in encrypted snapshots. The scheduled container is read-only and sends no notifications. The optional relay.py entry point supports a separate digest. The collector can encrypt new snapshots without holding a decryption key.
+Archive Gmail API and IMAP messages and attachments in encrypted snapshots. The scheduled container opens mailboxes read-only. Forwarding is off by default. The optional relay.py entry point supports a separate digest. The collector can encrypt new snapshots without holding a decryption key.
 
-**여러 메일 계정에서 원문을 백업하고 중요한 변화만 한 곳에서 확인하는 배치입니다.** 수집 작업은 메일함을 읽기 전용으로 열고, 알림에는 계정 별칭과 분류별 건수만 담습니다. 샘플 실행에는 실제 계정이나 클라우드가 필요 없습니다.
+**여러 계정의 메일을 백업하고 새 메일을 선별해 전달합니다.** 원본 메일함은 읽기 전용으로 열며, 전달 기능은 별도로 활성화합니다. 샘플 실행에는 실제 계정이나 클라우드가 필요 없습니다.
+
+## Optional scheduled forwarding
+
+Set the production environment secret `RELAY_TARGET_SHA256` to the SHA-256 hex digest of one enrolled, lowercase Gmail address. The release updates the job and runs it once when enabled. Remove the secret and redeploy to stop forwarding. Secrets, addresses and message content do not belong in source control.
+
+Only enrolled Naver, Daum and iCloud accounts use their provider's authenticated SMTP over TLS. The first pass establishes a baseline at each folder's archived UID and tests login. Subsequent passes forward newly archived mail still available on the source server. See forwarding.py for included folders, marketing exclusions and native forwarding exceptions. Source mail is never deleted. Gmail rules are managed independently.
+
+Delivery includes a text preview and the original EML up to 12 MiB. Larger messages get a notice. The receiving mailbox and possibly the provider's sent folder retain readable copies. A daily batch is unsuitable for time-sensitive codes. Inspect `state/relay/day-YYYY-MM-DD` for aggregate counts. A rejected delivery can retry on a later day. When acceptance is ambiguous, check the destination before resolving the sending marker to sent or retry. The relay pauses that source to avoid duplicates. Archival has an independent checkpoint.
 
 ## Cloud Run daily archive
 
