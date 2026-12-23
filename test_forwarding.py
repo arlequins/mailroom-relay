@@ -17,6 +17,50 @@ ACC = dict(id="a", email=SOURCE)
 RAW = b"From: friend@example.org\r\nSubject: Hello\r\nTo: test@naver.com\r\nBcc: outsider@example.org\r\nMessage-ID: <id@example.org>\r\n\r\nHello"
 
 
+class PreviewTest(unittest.TestCase):
+    def test_html_only_mixed_roundtrip(self):
+        from email.message import EmailMessage
+
+        msg = EmailMessage()
+        msg["From"] = "sender@example.org"
+        msg.set_content(
+            "<html><head><style>noise</style></head><body>"
+            '<div style="display: none"><div>hidden</div></div>'
+            "<p>안내 &amp; 확인<br>기한</p><table><tr><td>신청</td><td>방법</td></tr></table>"
+            '<script>script</script><a href="https://example.org">열기</a>'
+            '<img src="https://example.org/pixel"></body></html>',
+            subtype="html",
+        )
+        msg.make_mixed()
+        msg.add_attachment("irrelevant", filename="other.txt")
+        raw = msg.as_bytes()
+        out = f.wrap(raw, msg, SOURCE, TARGET, "sample")
+        parsed = BytesParser(policy=policy.default).parsebytes(out.as_bytes())
+        text = parsed.get_body(("plain",)).get_content().replace("\r\n", "\n")
+        self.assertIn("안내 & 확인\n기한\n신청 방법\n열기", text)
+        for bad in ("noise", "hidden", "script", "https://", "irrelevant"):
+            self.assertNotIn(bad, text)
+        self.assertEqual(next(parsed.iter_attachments()).get_payload(decode=True), raw)
+
+    def test_plain_preferred_and_empty_plain_fallback(self):
+        from email.message import EmailMessage
+
+        for plain, expected in [("안녕", "안녕"), ("  ", "안내")]:
+            msg = EmailMessage()
+            msg.set_content(plain)
+            msg.add_alternative("<p>안내</p>", subtype="html", charset="euc-kr")
+            self.assertEqual(f.body_preview(msg), expected)
+
+    def test_empty_and_long_notice(self):
+        from email.message import EmailMessage
+
+        msg = EmailMessage()
+        msg.set_content('<img src="https://example.org/image">', subtype="html")
+        self.assertIn("원본 계정", f.body_preview(msg))
+        msg.set_content("a" * 13000)
+        self.assertIn("이후 내용", f.body_preview(msg))
+
+
 class ForwardTest(unittest.TestCase):
     def setUp(self):
         self.store = Memory()

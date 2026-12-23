@@ -9,6 +9,7 @@ from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from email.utils import formatdate, parseaddr
+from html.parser import HTMLParser
 
 from imapclient import IMAPClient
 
@@ -111,6 +112,116 @@ def eligible(msg, domain, target):
     )
 
 
+class ReadableHTML(HTMLParser):
+    """Render visible text only. Never load remote resources or run markup."""
+
+    skip = {"head", "style", "script", "template", "svg", "iframe", "title"}
+    blocks = {
+        "article",
+        "section",
+        "blockquote",
+        "br",
+        "div",
+        "p",
+        "li",
+        "tr",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "table",
+        "pre",
+    }
+    void = {
+        "br",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "source",
+        "wbr",
+        "area",
+        "base",
+        "col",
+        "embed",
+        "param",
+        "track",
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.hidden = []
+        self.chunks = []
+
+    def handle_starttag(self, tag, attrs):
+        props = dict(attrs)
+        style = re.sub(r"\s+", "", props.get("style") or "").lower()
+        if (
+            self.hidden
+            or tag in self.skip
+            or "hidden" in props
+            or "display:none" in style
+            or "visibility:hidden" in style
+        ):
+            if tag not in self.void and (not self.hidden or tag == self.hidden[-1]):
+                self.hidden.append(tag)
+            return
+        if tag in self.blocks:
+            self.chunks.append("\n")
+        elif tag in ("td", "th"):
+            self.chunks.append(" ")
+        elif tag == "img" and props.get("alt"):
+            self.chunks.append(" " + props["alt"] + " ")
+
+    def handle_endtag(self, tag):
+        if self.hidden:
+            if tag == self.hidden[-1]:
+                self.hidden.pop()
+        elif tag in self.blocks:
+            self.chunks.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.chunks.append(re.sub(r"\s+", " ", data))
+
+    def text(self):
+        lines = (" ".join(line.split()) for line in "".join(self.chunks).splitlines())
+        return "\n".join(line for line in lines if line)
+
+
+def body_preview(msg):
+    for subtype in ("plain", "html"):
+        try:
+            part = msg.get_body(preferencelist=(subtype,))
+            if part is None:
+                continue
+            try:
+                text = part.get_content()
+            except LookupError:
+                text = (part.get_payload(decode=True) or b"").decode(
+                    "utf-8", errors="replace"
+                )
+            if subtype == "html":
+                parser = ReadableHTML()
+                parser.feed(text)
+                parser.close()
+                text = parser.text()
+            text = text.strip()
+            if text:
+                return text[:12000] + (
+                    "\n\n[이후 내용은 원문에서 확인하세요.]"
+                    if len(text) > 12000
+                    else ""
+                )
+        except (LookupError, ValueError, TypeError, AssertionError, RecursionError):
+            continue
+    return "표시할 텍스트가 없습니다. 원본 계정에서 메일을 확인하세요."
+
+
 def wrap(raw, msg, source, target, fingerprint):
     def clean(s):
         return " ".join(str(s).split())[:350]
@@ -123,16 +234,12 @@ def wrap(raw, msg, source, target, fingerprint):
     out["X-Mailroom-Relay"] = "1"
     out["Auto-Submitted"] = "auto-generated"
     out["Subject"] = "[Mailroom] " + clean(msg.get("Subject", ""))
-    part = msg.get_body(preferencelist=("plain",))
-    try:
-        text = part.get_content()[:12000] if part else ""
-    except (LookupError, ValueError, TypeError):
-        text = ""
+    text = body_preview(msg)
     note = "원문과 첨부는 original.eml에서 확인하세요."
     if len(raw) > 12 * 1024**2:
         note = "용량이 큰 메일입니다. 원본 계정에서 첨부를 확인하세요."
     out.set_content(
-        f"원래 보낸 사람: {clean(msg['From'])}\n수신 계정: {source}\n{note}\n\n{text}"
+        f"원래 보낸 사람: {clean(msg['From'])}\n수신 계정: {source}\n\n{text}\n\n---\n{note}"
     )
     if len(raw) <= 12 * 1024**2:
         out.add_attachment(
