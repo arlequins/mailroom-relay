@@ -8,6 +8,7 @@ from pathlib import Path
 
 import forwarding
 import gmail_api
+import mail_health
 import vault
 from aws_job import execute
 
@@ -78,11 +79,48 @@ def run(config, store, stamp, pin):
     return {**result, "delivery": report}
 
 
+def supervised(config, store, stamp, pin):
+    day = stamp.date().isoformat()
+    start = time.monotonic()
+    try:
+        result = run(config, store, stamp, pin)
+        if not pin or not config["accounts"]:
+            return result
+        key = "state/day-" + day
+        archive, version = store.read(key)
+        report = (archive or {}).get("result")
+        if result.get("skipped") and not report:
+            # A concurrent invocation can still own the daily lock.
+            return result
+        _, sources = forwarding.routes(config, pin)
+        issues = mail_health.problems(report, result.get("delivery"), len(sources))
+        if not issues and report["partial"]:
+            if result.get("skipped"):
+                # A same-day deployment may verify coverage but must not replay delivery.
+                mail_health.audit(config, store, report, start + 420)
+            else:
+                mail_health.resume(config, store, report, start + 1650)
+                store.cas(key, archive, version)
+                result.update({k: v for k, v in report.items() if k != "accounts"})
+        if issues:
+            result["failed"] = max(1, result.get("failed", 0))
+            result["alerted"] = mail_health.alert(config, store, pin, day, issues)
+        return result
+    except Exception:
+        try:
+            mail_health.alert(
+                config, store, pin, day, ["메일 수집 또는 전달 작업이 중단됐습니다."]
+            )
+        except Exception as alert_error:
+            print("alert_failed", type(alert_error).__name__)
+        raise
+
+
 def main():
     from storage import CloudStore
 
     config = json.loads(Path(os.environ["MAIL_CONFIG"]).read_text(encoding="utf-8-sig"))
-    result = run(
+    result = supervised(
         config,
         CloudStore(os.environ["MAIL_BUCKET"]),
         datetime.now(timezone(timedelta(hours=9))),

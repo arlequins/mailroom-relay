@@ -18,6 +18,12 @@ Delivery includes a text preview and the original EML up to 12 MiB. Larger messa
 
 The container starts cloud_job.py. Mount a Secret Manager JSON version with public_key (public PEM), allowed (SHA-256 digests of normalized addresses) and accounts (addresses mapped to Gmail OAuth grants or provider-issued IMAP app passwords). The default empty map writes an encrypted recovery probe and a readiness checkpoint without opening any mailbox. Verify the probe offline before enrolling accounts. A nonempty job takes a daily lock and records counts under state/day-YYYY-MM-DD. Original messages and folders are encrypted. Daily state and totals contain no raw mail. The digest settings below apply only to direct use of relay.py.
 
+## Failure alerts and historical mail
+
+With forwarding enabled, a failed or missing account, a delivery error, or a stopped worker triggers a daily status notice to the pinned inbox. The alert contains no original messages or account names. The SMTP attempt is guarded by a dated marker. A scheduler outage, a hard timeout or inaccessible credentials may prevent this notice, so monitor the daily reports independently.
+
+After normal delivery the worker uses spare time in the existing job for up to three incomplete Gmail accounts in parallel. It never advances a cursor without an archived snapshot. A repeat deployment after collection can list pending Gmail IDs for comparison with local exports. The private bucket holds account-scoped hash prefixes and counts under `state/coverage/`. This inventory does not mark anything archived.
+
 ## Connect Gmail on Cloud Run
 
 The desktop enrollment utility opens Google consent separately for each approved mailbox. The worker uses [Gmail read-only access](https://developers.google.com/workspace/gmail/api/auth/scopes) and never accepts an authorization URL from the mounted secret. Existing IMAP entries work alongside Gmail. AWS and the optional digest remain IMAP-only.
