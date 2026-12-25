@@ -10,7 +10,7 @@ import forwarding
 import gmail_api
 import mail_health
 import vault
-from aws_job import execute
+from aws_job import DAUM, execute
 
 
 def collect(config, store, stamp, timer=time.monotonic):
@@ -59,18 +59,94 @@ def collect(config, store, stamp, timer=time.monotonic):
     return {k: v for k, v in result.items() if k != "accounts"}
 
 
+def repair_daum(
+    config, store, stamp, pin, deadline, archive, archive_version, previous, version
+):
+    """On a same-day rerun recover a failed Daum collection once, retaining both reports."""
+    report = archive["result"]
+    delivery = previous["result"]
+    if not report.get("failed") or delivery.get("uncertain"):
+        return delivery
+    _, sources = forwarding.routes(config, pin)
+    failed = [
+        acc
+        for acc in sources
+        if acc["email"].split("@")[1] in DAUM
+        and report.get("accounts", {}).get(acc["id"], {}).get("status") == "failed"
+        and report["accounts"][acc["id"]].get("reason")
+        in {
+            "TimeoutError",
+            "ConnectionResetError",
+            "ConnectionAbortedError",
+            "BrokenPipeError",
+            "abort",
+        }
+    ]
+    if not failed:
+        return delivery
+    day = stamp.date().isoformat()
+    key = "state/repair/daum-" + day
+    old, gen = store.read(key)
+    if old:
+        return delivery
+    record = {
+        "started": stamp.isoformat(),
+        "original": [report["accounts"][acc["id"]] for acc in failed],
+        "delivery": delivery,
+    }
+    gen = store.cas(key, record, gen)
+    retry = execute(
+        {acc["email"]: acc["password"] for acc in failed},
+        set(config["allowed"]),
+        config["public_key"].encode(),
+        store,
+        lambda: int((deadline - time.monotonic()) * 1000),
+    )
+    restored = 0
+    for ident, row in retry["accounts"].items():
+        if row["status"] in ("partial", "complete"):
+            restored += 1
+            report["failed"] -= 1
+            report[row["status"]] += 1
+        report["accounts"][ident] = row
+    store.cas("state/day-" + day, archive, archive_version)
+    if restored:
+        # Earlier versions stored only aggregate relay counts. Recheck the pinned
+        # routes from their saved UID cursors; send markers remain authoritative.
+        refreshed = forwarding.dispatch(config, store, pin, deadline)
+        for name in ("sent", "duplicate", "filtered", "baselines"):
+            refreshed[name] = refreshed.get(name, 0) + delivery.get(name, 0)
+        delivery = refreshed
+        store.cas("state/relay/day-" + day, {**previous, "result": delivery}, version)
+    store.cas(key, {**record, "restored": restored, "finished": True}, gen)
+    return delivery
+
+
 def run(config, store, stamp, pin):
     deadline = time.monotonic() + 1740
     result = collect(config, store, stamp)
     if not pin:
         return result
     day = stamp.date().isoformat()
-    archive, _ = store.read("state/day-" + day)
+    archive, archive_version = store.read("state/day-" + day)
     if not archive or "result" not in archive:
         return result
     key = "state/relay/day-" + day
     previous, version = store.read(key)
     if previous:
+        if result.get("skipped") and previous.get("result") and archive.get("result"):
+            delivery = repair_daum(
+                config,
+                store,
+                stamp,
+                pin,
+                deadline,
+                archive,
+                archive_version,
+                previous,
+                version,
+            )
+            return {**result, "delivery": delivery}
         return {**result, "delivery": previous.get("result", {"failed": 1})}
     lock = {"started": stamp.isoformat()}
     version = store.cas(key, lock, version)

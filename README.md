@@ -22,6 +22,10 @@ The container starts cloud_job.py. Mount a Secret Manager JSON version with publ
 
 With forwarding enabled, a failed or missing account, a delivery error, or a stopped worker triggers a daily status notice to the pinned inbox. The alert contains no original messages or account names. The SMTP attempt is guarded by a dated marker. A scheduler outage, a hard timeout or inaccessible credentials may prevent this notice, so monitor the daily reports independently.
 
+For Daum and Hanmail, a transport timeout or disconnect can open a fresh IMAP session up to twice, subject to the remaining runtime. The worker resumes from committed folder UIDs. It records the stage and attempt count without storing exception text. Rejected logins and interrupted message submissions are excluded from automatic reconnection.
+
+A same-day Cloud Run rerun can retry a failed Daum collection once if the failure was a transport error and delivery is unambiguous. It retains the original failure in the private repair record and rechecks forwarding from existing checkpoints. An ambiguous SMTP submission keeps its send marker for manual review. Never reset the daily lock or delete message markers to force a retry.
+
 After normal delivery the worker uses spare time in the existing job for up to three incomplete Gmail accounts in parallel. It never advances a cursor without an archived snapshot. A repeat deployment after collection can list pending Gmail IDs for comparison with local exports. The private bucket holds account-scoped hash prefixes and counts under `state/coverage/`. This inventory does not mark anything archived.
 
 ## Connect Gmail on Cloud Run

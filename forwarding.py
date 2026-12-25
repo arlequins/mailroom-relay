@@ -14,7 +14,7 @@ from html.parser import HTMLParser
 from imapclient import IMAPClient
 
 import relay
-from aws_job import account_for
+from aws_job import DAUM, account_for, imap_operation
 from rules import norm
 
 SMTP = {
@@ -256,7 +256,9 @@ def sender(acc):
     conn = (
         smtplib.SMTP(SMTP[domain], 587, timeout=15)
         if apple
-        else smtplib.SMTP_SSL(SMTP[domain], 465, context=ctx, timeout=15)
+        else smtplib.SMTP_SSL(
+            SMTP[domain], 465, context=ctx, timeout=30 if domain in DAUM else 15
+        )
     )
     try:
         if apple:
@@ -290,7 +292,7 @@ def deliver(store, smtp, raw, acc, target):
     return "sent"
 
 
-def scan(store, acc, folder, client, smtp, target, stats, deadline):
+def scan(store, acc, folder, client, smtp, target, stats, deadline, phase=None):
     stream = acc["id"] + "-" + relay.digest(folder.encode())[:24]
     archived, _ = store.read("state/" + stream)
     if not archived or "uid" not in archived:
@@ -315,13 +317,30 @@ def scan(store, acc, folder, client, smtp, target, stats, deadline):
         if time.monotonic() >= deadline or stats["sent"] >= 80:
             raise TimeoutError("delivery deferred")
         raw = client.fetch([uid], ["BODY.PEEK[]"])[uid][b"BODY[]"]
+        if phase is not None:
+            phase["stage"] = "send"
         result = deliver(store, smtp, raw, acc, target)
+        if phase is not None:
+            phase["stage"] = "imap_scan"
         stats[result] += 1
         if result == "uncertain":
             raise RuntimeError("check prior delivery")
         version = store.cas(key, {"validity": validity, "uid": uid}, version)
     if not ids or ids[-1] < high:
         store.cas(key, {"validity": validity, "uid": high}, version)
+
+
+def forward_source(client, store, acc, target, stats, deadline, phase):
+    domain = acc["email"].split("@")[1]
+    folders = list(relay.folders(client))
+    phase["stage"] = "smtp_connect_login"
+    with sender(acc) as smtp:
+        phase["stage"] = "imap_scan"
+        for folder in folders:
+            name = folder.casefold()
+            if name in SKIP or (domain in INCLUDE and name not in INCLUDE[domain]):
+                continue
+            scan(store, acc, folder, client, smtp, target, stats, deadline, phase)
 
 
 def dispatch(config, store, pin, deadline):
@@ -331,27 +350,26 @@ def dispatch(config, store, pin, deadline):
     )
     for acc in accounts:
         domain = acc["email"].split("@")[1]
+        phase = {"stage": "deadline"}
         try:
             if time.monotonic() >= deadline:
                 raise TimeoutError()
-            with IMAPClient(
-                acc["host"],
-                port=993,
-                ssl=True,
-                ssl_context=ssl.create_default_context(),
-                timeout=15,
-            ) as client:
-                client.login(acc["username"], acc["password"])
-                with sender(acc) as smtp:
-                    for folder in relay.folders(client):
-                        name = folder.casefold()
-                        if name in SKIP or (
-                            domain in INCLUDE and name not in INCLUDE[domain]
-                        ):
-                            continue
-                        scan(store, acc, folder, client, smtp, target, stats, deadline)
+            imap_operation(
+                acc,
+                IMAPClient,
+                lambda: int((deadline - time.monotonic()) * 1000),
+                phase,
+                lambda client: forward_source(
+                    client, store, acc, target, stats, deadline, phase
+                ),
+                15,
+            )
+            if domain in DAUM:
+                stats["daum_attempts"] = phase["attempts"]
             stats["ready"] += 1
         except Exception as exc:
             print("relay_failed", domain, type(exc).__name__)
+            if domain in DAUM:
+                stats["daum_error"] = {**phase, "reason": type(exc).__name__}
             stats["failed"] += 1
     return stats

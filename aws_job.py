@@ -4,9 +4,11 @@ import hashlib
 import json
 import os
 import ssl
+import time
 from datetime import datetime, timedelta, timezone
 
-from imapclient import IMAPClient
+from imapclient import IMAPClient, SocketTimeout
+from imapclient.exceptions import IMAPClientAbortError
 
 import relay
 
@@ -74,12 +76,48 @@ class S3Store:
         )["ETag"]
 
 
-def collect_one(client, account, store, public, remaining):
+TRANSIENT = (TimeoutError, ConnectionError, IMAPClientAbortError)
+DAUM = ("daum.net", "hanmail.net")
+
+
+def imap_operation(acc, connect, remaining, phase, action, timeout):
+    """Reopen only on a transport interruption, never on rejected credentials."""
+    daum = acc["email"].split("@")[1] in DAUM
+    for number, delay in enumerate((0, 3, 12), 1):
+        if delay:
+            time.sleep(delay)
+        phase.update(stage="imap_connect", attempts=number)
+        try:
+            with connect(
+                acc["host"],
+                port=993,
+                ssl=True,
+                ssl_context=ssl.create_default_context(),
+                timeout=SocketTimeout(connect=25, read=45) if daum else timeout,
+            ) as client:
+                phase["stage"] = "imap_login"
+                client.login(acc["username"], acc["password"])
+                phase["stage"] = "imap_list"
+                return action(client)
+        except TRANSIENT as exc:
+            if (
+                not daum
+                or number == 3
+                or phase["stage"] == "send"
+                or remaining() < (85000 if number == 1 else 95000)
+            ):
+                raise
+            print("daum_reconnect", phase["stage"], type(exc).__name__, number)
+
+
+def collect_one(client, account, store, public, remaining, phase=None):
     folders = list(relay.folders(client))
     if not folders:
         raise ValueError("no folders")
     errors = 0
     incomplete = 0
+    if phase is not None:
+        phase["stage"] = "imap_folder"
     for i, folder in enumerate(folders):
         if remaining() < 45000:
             incomplete += len(folders) - i
@@ -97,6 +135,8 @@ def collect_one(client, account, store, public, remaining):
             )
             if s.get("paused") or s["history"] < s["baseline"]:
                 incomplete += 1
+        except TRANSIENT:
+            raise
         except Exception as e:
             print("folder_failed", i, type(e).__name__)
             errors += 1
@@ -136,21 +176,21 @@ def execute(
         stop = max(
             0, remaining() - max(70000, (remaining() - 10000) // (len(entries) - index))
         )
+        phase = {}
         try:
             if "oauth" in acc:
                 result = gmail(acc, store, public, lambda: remaining() - stop)
             else:
-                with connect(
-                    acc["host"],
-                    port=993,
-                    ssl=True,
-                    ssl_context=ssl.create_default_context(),
-                    timeout=20,
-                ) as client:
-                    client.login(acc["username"], acc["password"])
-                    result = collect_one(
-                        client, acc, store, public, lambda: remaining() - stop
-                    )
+                result = imap_operation(
+                    acc,
+                    connect,
+                    lambda: remaining() - stop,
+                    phase,
+                    lambda client: collect_one(
+                        client, acc, store, public, lambda: remaining() - stop, phase
+                    ),
+                    20,
+                )
             label = (
                 "failed"
                 if result["failed"]
@@ -158,10 +198,18 @@ def execute(
                 if result["incomplete"]
                 else "complete"
             )
-            report["accounts"][ident] = {**result, "status": label}
+            report["accounts"][ident] = {
+                **result,
+                "status": label,
+                **({"attempts": phase["attempts"]} if phase else {}),
+            }
         except Exception as err:
             label = "failed"
-            report["accounts"][ident] = {"status": label, "reason": type(err).__name__}
+            report["accounts"][ident] = {
+                "status": label,
+                "reason": type(err).__name__,
+                **phase,
+            }
         report[label] += 1
     return report
 
