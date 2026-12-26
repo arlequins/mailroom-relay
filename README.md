@@ -33,7 +33,7 @@ After normal delivery the worker uses spare time in the existing job for up to t
 The desktop enrollment utility opens Google consent separately for each approved mailbox. The worker uses [Gmail read-only access](https://developers.google.com/workspace/gmail/api/auth/scopes) and never accepts an authorization URL from the mounted secret. Existing IMAP entries work alongside Gmail. AWS and the optional digest remain IMAP-only.
 
 1. Enable the Gmail API and create a dedicated Desktop OAuth client in the job project. Keep its JSON outside this checkout. For multiple personal accounts use an External app **In production** before enrolling. Google's [seven-day Testing limit](https://developers.google.com/identity/protocols/oauth2#expiration) cannot be fixed by refreshing more frequently. Reconnect accounts previously authorized in Testing. Publication affects every client in the project. Check verification requirements and restricted-scope policies before offering any access to others.
-2. Install the requirements on a trusted operator PC. Use an authenticated gcloud operator with permission to read and add versions of the existing `mailroom-accounts` secret. Run one enrollment process at a time. Confirm that the public recovery key and approved address digests are already provisioned.
+2. Install the requirements on a trusted operator PC. Use an authenticated gcloud operator with permission to read and add versions of the existing `mailroom-accounts-seoul` secret. Run one enrollment process at a time. Confirm that the public recovery key and approved address digests are already provisioned.
 3. Run the command below with the intended Google accounts. The utility uses PKCE and a temporary loopback callback, checks the approved address and the mailbox returned after refreshing, then verifies each new secret version. No browser session or gcloud login is needed by the daily job.
 
 ```sh
@@ -95,7 +95,7 @@ flowchart LR
 
 Pull requests and main run lint, unit tests, the offline recovery demo and a container import check. A published, stable `v*` release reruns CI and requires the commit to be reachable from main. A reviewer must approve the protected `production` environment. Deployment uses short-lived GitHub OIDC credentials, pushes the image to Artifact Registry and updates the pre-provisioned job by digest.
 
-The environment requires the `REGION` variable and `WIF_PROVIDER`, `DEPLOY_IDENTITY` and `CLOUD_PROJECT` secrets. Restrict federation to the repository ID, owner ID, release workflow, production environment and release tags. The runner needs permission to update only the intended job, write the image repository and act as the dedicated runtime identity. Workload identities that can deploy code must be treated as trusted operators.
+Production runs in Seoul (`asia-northeast3`). Keep the daily schedule at 07:00 Asia/Seoul. Use a single active scheduler and the same region for Cloud Run, Artifact Registry, the private bucket and the account secret replica. The environment requires the `REGION` variable and `WIF_PROVIDER`, `DEPLOY_IDENTITY` and `CLOUD_PROJECT` secrets. Restrict federation to the repository ID, owner ID, release workflow, production environment and release tags. The runner needs permission to update only the intended job, write the image repository and act as the dedicated runtime identity. Workload identities that can deploy code must be treated as trusted operators.
 
 ## Boundaries
 
@@ -126,3 +126,10 @@ The [Lambda entry point](aws_job.py) runs a read-only archive without sending no
 4. Check daily reports under state/day-YYYY-MM-DD. The first nonempty job reserves that day even if interrupted. A missing result needs investigation. New mail takes priority over historical imports. Remaining batches resume on later runs. A restore reads snapshot references and encrypted objects without deleting them.
 
 For subsequent code updates, protect the production environment with reviewer approval and version tag rules. Set AWS_MAIL_ROLE and AWS_MAIL_FUNCTION as environment secrets. Push a v-aws-* tag from main or manually dispatch on that tag. The workflow runs CI and updates only the function code via OIDC after approval. Keep AWS tags separate from published Cloud Run releases.
+
+
+## Regional cutover checks
+
+Before any production Terraform apply, check that the private state and operator variables point to the current region, bucket, job, registry, secret and schedule. If the regional resources were migrated outside Terraform, back up the private state and import their new IDs and IAM bindings first. Never apply a plan that replaces a populated bucket or the account secret. Keep the existing deployment image digest and forwarding pin during reconciliation.
+
+For future moves, pause the old clock before enabling the replacement. Compare checksums and object generations at the source, then verify the copied daily lock, account cursors and delivery markers before starting the new clock. A regional move must not trigger a manual delivery replay.
