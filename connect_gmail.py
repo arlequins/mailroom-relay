@@ -59,7 +59,7 @@ class Secret:
     def __init__(self, project, operator):
         check(re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project))
         check(re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+", operator))
-        self.url = f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets/mailroom-accounts"
+        self.url = f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets/mailroom-accounts-seoul"
         self.operator = operator
 
     def request(self, method, suffix, body=None):

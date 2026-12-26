@@ -8,7 +8,10 @@ terraform {
   }
 }
 variable "project" { type = string }
-variable "region" { type = string }
+variable "region" {
+  type    = string
+  default = "asia-northeast3"
+}
 variable "repository_id" { type = number }
 variable "owner_id" { type = number }
 variable "repository" { type = string }
@@ -47,7 +50,7 @@ resource "google_storage_bucket" "store" {
   lifecycle { prevent_destroy = true }
 }
 resource "google_secret_manager_secret" "config" {
-  secret_id = "mailroom-accounts"
+  secret_id = "mailroom-accounts-seoul"
   replication {
     user_managed {
       replicas { location = var.region }
