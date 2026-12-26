@@ -25,6 +25,15 @@ variable "activate" {
   default     = false
   description = "Only after a real image has been released, the secret populated and the job tested."
 }
+variable "relay_target_sha256" {
+  type        = string
+  default     = null
+  description = "Destination digest pinned by the release workflow."
+  validation {
+    condition     = var.relay_target_sha256 == null || can(regex("^[0-9a-f]{64}$", var.relay_target_sha256))
+    error_message = "Expected a lowercase SHA-256 digest."
+  }
+}
 variable "bucket" { type = string }
 provider "google" {
   project = var.project
@@ -58,11 +67,21 @@ resource "google_secret_manager_secret" "config" {
   }
   depends_on = [google_project_service.apis]
 }
+# The imported registry already carries Google's attribution label.
+# Leave that provider-owned label untouched when adopting it.
+provider "google" {
+  alias                           = "registry"
+  project                         = var.project
+  region                          = var.region
+  add_terraform_attribution_label = false
+}
 resource "google_artifact_registry_repository" "images" {
+  provider      = google.registry
   location      = var.region
   repository_id = "mailroom"
-  format        = "DOCKER"
-  depends_on    = [google_project_service.apis]
+
+  format     = "DOCKER"
+  depends_on = [google_project_service.apis]
 }
 resource "google_iam_workload_identity_pool" "ci" {
   workload_identity_pool_id = "mailroom-ci"
@@ -149,6 +168,13 @@ resource "google_cloud_run_v2_job" "daily" {
         env {
           name  = "MAIL_CONFIG"
           value = "/config/accounts.json"
+        }
+        dynamic "env" {
+          for_each = var.relay_target_sha256 == null ? [] : [var.relay_target_sha256]
+          content {
+            name  = "RELAY_TARGET_SHA256"
+            value = env.value
+          }
         }
         dynamic "volume_mounts" {
           for_each = var.attach_config ? [1] : []
