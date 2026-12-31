@@ -12,7 +12,13 @@ Set the production environment secret `RELAY_TARGET_SHA256` to the SHA-256 hex d
 
 Only enrolled Naver, Daum and iCloud accounts use their provider's authenticated SMTP over TLS. The first pass establishes a baseline at each folder's archived UID and tests login. Subsequent passes forward newly archived mail still available on the source server. See forwarding.py for included folders, marketing exclusions and native forwarding exceptions. Source mail is never deleted. Gmail rules are managed independently.
 
-Delivery includes a text preview and the original EML up to 12 MiB. Larger messages get a notice. The receiving mailbox and possibly the provider's sent folder retain readable copies. A daily batch is unsuitable for time-sensitive codes. Inspect `state/relay/day-YYYY-MM-DD` for aggregate counts. A rejected delivery can retry on a later day. When acceptance is ambiguous, check the destination before resolving the sending marker to sent or retry. The relay pauses that source to avoid duplicates. Archival has an independent checkpoint.
+### Reading a forwarded message
+
+Open the forwarded message itself to read the body and open individual files on a phone. The relay builds plain text and mobile HTML alternatives from the message. It keeps text, tables, ordinary web links and embedded JPEG, PNG and GIF images. It discards sender styles, scripts and remote image requests. Some image-only messages still require the source mailbox. An oversized HTML body falls back to readable text. The plain preview is limited to 12,000 characters.
+
+Ordinary attachments appear first, followed by the byte-for-byte `original.eml` for messages up to 12 MiB. The relay copies up to 48 files, reserving room for the original and limiting the outgoing size to 18 MiB or a smaller advertised SMTP limit. A note identifies skipped copies, including nested messages, executable types and files that would exceed the budget. Larger originals retain the existing notice to check the source account. No previous delivery is replayed.
+
+The receiving mailbox and possibly the provider's sent folder retain readable copies. A daily batch is unsuitable for time-sensitive codes. Inspect `state/relay/day-YYYY-MM-DD` for aggregate counts. A rejected delivery can retry on a later day. When acceptance is ambiguous, check the destination before resolving the sending marker to sent or retry. The relay pauses that source to avoid duplicates. Archival has an independent checkpoint.
 
 ## Cloud Run daily archive
 

@@ -40,7 +40,11 @@ class PreviewTest(unittest.TestCase):
         self.assertIn("안내 & 확인\n기한\n신청 방법\n열기", text)
         for bad in ("noise", "hidden", "script", "https://", "irrelevant"):
             self.assertNotIn(bad, text)
-        self.assertEqual(next(parsed.iter_attachments()).get_payload(decode=True), raw)
+        direct, original = parsed.iter_attachments()
+        self.assertEqual(direct.get_filename(), "other.txt")
+        self.assertEqual(direct.get_payload(decode=True), b"irrelevant\n")
+        self.assertEqual(original.get_filename(), "original.eml")
+        self.assertEqual(original.get_payload(decode=True), raw)
 
     def test_plain_preferred_and_empty_plain_fallback(self):
         from email.message import EmailMessage
